@@ -512,7 +512,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
 
         {/* Gelişmiş Filtre ve Arama Çubuğu */}
-        <div className="sticky top-[var(--header-h,64px)] z-[90] -mx-4 md:mx-0 bg-white/95 dark:bg-card-dark/95 backdrop-blur md:rounded-2xl p-2 md:p-4 border-y md:border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="sticky top-[var(--header-h,64px)] z-[90] -mx-1.5 sm:-mx-4 md:mx-0 bg-white/95 dark:bg-card-dark/95 backdrop-blur md:rounded-2xl p-2 md:p-4 border-y md:border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="grid grid-cols-2 md:grid-cols-12 gap-2 md:gap-3 items-center">
             
             {/* Arama Kutusu */}
@@ -633,7 +633,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           </div>
         ) : (
           <>
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-x-2.5 gap-y-5 sm:gap-x-6 sm:gap-y-10">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-x-1.5 gap-y-4 sm:gap-x-6 sm:gap-y-10">
             {filteredSamples.slice(0, visibleCount).map((sample) => (
             <div key={sample.id} className="flex flex-col gap-1.5 sm:gap-3 group min-w-0">
               

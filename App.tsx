@@ -682,7 +682,7 @@ const App: React.FC = () => {
           </div>
         </main>
       ) : (
-        <main className="flex-1 w-full max-w-[1440px] mx-auto p-4 md:p-6 lg:p-10">
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-1.5 py-3 sm:p-4 md:p-6 lg:p-10">
           <ReportsPage 
             userId={currentUser.id} 
             companyId={userCompany.companyId}

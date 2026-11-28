@@ -135,18 +135,19 @@ body {
    Görsel alınırken (captureCardUtils) bu sınıf kaldırılır, paylaşılan görsel değişmez. */
 @media (max-width: 639px) {
   .card-compact { border-radius: 16px; }
-  .card-compact .img-area { height: 190px; border-top-left-radius: 16px; border-top-right-radius: 16px; }
-  .card-compact .img-badges { bottom: 6px; left: 6px; width: auto; max-width: 58%; padding-right: 0; gap: 3px; }
-  .card-compact .img-badge { min-width: 0; max-width: 100%; padding: 2px 6px; border-radius: 8px; }
-  .card-compact .img-badge p { font-size: 10px; padding-bottom: 0; max-width: 100%; }
+  .card-compact .img-area { height: 230px; border-top-left-radius: 16px; border-top-right-radius: 16px; }
+  .card-compact .img-badges { bottom: 6px; left: 6px; width: auto; max-width: 60%; padding-right: 0; gap: 3px; }
+  .card-compact .img-badge { min-width: 0; max-width: 100%; padding: 3px 7px; border-radius: 9px; }
+  .card-compact .img-badge p { font-size: 12px; padding-bottom: 0; max-width: 100%; }
   .card-compact .stamp-wrap { bottom: 6px; right: 4px; }
-  .card-compact .stamp { --tw-scale-x: .62; --tw-scale-y: .62; transform-origin: bottom right; }
-  .card-compact .content-area { padding: 6px; gap: 4px; }
-  .card-compact .content-area .grid { gap: 4px; }
-  .card-compact .content-area .grid > div { padding: 3px 2px; min-height: 34px; border-radius: 8px; }
-  .card-compact .label-text { font-size: 6.5px; letter-spacing: 0.02em; }
-  .card-compact .val-text { font-size: 11px; }
-  .card-compact .time-text { font-size: 7px; }
-  .card-compact .notes-area { padding: 6px; border-radius: 8px; }
-  .card-compact .notes-area p { font-size: 9.5px; }
+  .card-compact .stamp { --tw-scale-x: .72; --tw-scale-y: .72; transform-origin: bottom right; }
+  .card-compact .content-area { padding: 6px; gap: 5px; }
+  .card-compact .content-area .grid { gap: 5px; }
+  .card-compact .content-area .grid > div { padding: 4px 3px; min-height: 40px; border-radius: 9px; }
+  .card-compact .label-text { font-size: 8px; letter-spacing: 0.02em; }
+  .card-compact .val-text { font-size: 13px; }
+  .card-compact .time-text { font-size: 8px; }
+  .card-compact .notes-area { padding: 7px; border-radius: 9px; }
+  .card-compact .notes-area p { font-size: 11px; }
 }
+
