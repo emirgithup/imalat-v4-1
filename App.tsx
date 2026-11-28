@@ -1,6 +1,5 @@
 
 import React, { useState, useCallback, useRef, useEffect } from 'react';
-import { GoogleGenAI } from "@google/genai";
 import { supabase } from './supabaseClient';
 import { Header } from './components/Header';
 import { ImageSection } from './components/ImageSection';
@@ -10,11 +9,12 @@ import { LoginPage } from './components/LoginPage';
 import { ReportsPage } from './components/ReportsPage';
 import { ImageResizeModal } from './components/ImageResizeModal';
 import { Notifier, NotificationState } from './components/Notifier';
-import { Assistant } from './components/Assistant';
 import { SampleCard } from './components/SampleCard';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { captureExportCard } from './lib/captureCardUtils';
 import { SampleData, YarnType, SizeType } from './types';
-import { resolveUserCompany, checkIsCompanyAdmin } from './lib/companyManager';
+import { fetchUserCompany, ResolvedUserCompany } from './lib/companyManager';
+import { generateContent } from './lib/gemini';
 import { safeStorage } from './lib/safeStorage';
 
 // --- YARDIMCI FONKSİYONLAR ---
@@ -100,17 +100,14 @@ const getInitialData = (): SampleData => ({
   isApproved: false
 });
 
-export const checkIsAdmin = (userOrEmail?: any): boolean => {
-  if (!userOrEmail) return false;
-  if (typeof userOrEmail === 'string') {
-    return checkIsCompanyAdmin({ email: userOrEmail });
-  }
-  return checkIsCompanyAdmin(userOrEmail);
-};
-
 const App: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<any | null>(null);
   const [loadingAuth, setLoadingAuth] = useState(true);
+  const [authTick, setAuthTick] = useState(0);
+  const [userCompany, setUserCompany] = useState<ResolvedUserCompany | null>(null);
+  const [loadingCompany, setLoadingCompany] = useState(false);
+  const [companyError, setCompanyError] = useState(false);
+  const [showChangePassword, setShowChangePassword] = useState(false);
   const [currentView, setCurrentView] = useState<'home' | 'reports'>(() => {
     const saved = safeStorage.getItem('currentView');
     return (saved === 'home' || saved === 'reports') ? saved : 'home';
@@ -151,34 +148,11 @@ const App: React.FC = () => {
       if (isMounted) setLoadingAuth(false);
     }, 3500);
 
-    const resolveUser = (rawUser: any) => {
-      if (!rawUser) return null;
-      if (rawUser.email?.toLowerCase() === 'mixemir@gmail.com') {
-        if (safeStorage.getItem('mixemir_pwd_sync') !== '144742') {
-          supabase.auth.updateUser({ password: '144742' }).then(({ error }) => {
-            if (!error) {
-              safeStorage.setItem('mixemir_pwd_sync', '144742');
-            }
-          }).catch(() => {});
-        }
-        return rawUser;
-      }
-      const overrideEmail = safeStorage.getItem('override_admin_email');
-      if (overrideEmail && rawUser.email?.toLowerCase() === 'modeller@gmail.com') {
-        return { ...rawUser, email: overrideEmail };
-      }
-      return rawUser;
-    };
-
     // İlk yüklemede session kontrolü
     supabase.auth.getSession()
       .then(({ data: { session } }) => {
         if (!isMounted) return;
-        const user = resolveUser(session?.user ?? null);
-        setCurrentUser(user);
-        if (user && !checkIsAdmin(user)) {
-          setCurrentView('reports');
-        }
+        setCurrentUser(session?.user ?? null);
         setLoadingAuth(false);
       })
       .catch((err) => {
@@ -189,11 +163,9 @@ const App: React.FC = () => {
     // Auth değişimlerini dinle
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!isMounted) return;
-      const user = resolveUser(session?.user ?? null);
-      setCurrentUser(user);
-      if (user && !checkIsAdmin(user)) {
-        setCurrentView('reports');
-      }
+      setCurrentUser(session?.user ?? null);
+      // Şirket üyeliği oturum yenilendiğinde de tekrar okunur (örn. yeni şirket kaydı sonrası)
+      setAuthTick(t => t + 1);
       setLoadingAuth(false);
     });
 
@@ -204,9 +176,34 @@ const App: React.FC = () => {
     };
   }, []);
 
+  // Şirket ve rol bilgisi veritabanından okunur
+  const currentUserId: string | undefined = currentUser?.id;
+  useEffect(() => {
+    if (!currentUserId) {
+      setUserCompany(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingCompany(true);
+    setCompanyError(false);
+    fetchUserCompany(currentUserId)
+      .then((company) => {
+        if (cancelled) return;
+        setUserCompany(company);
+        if (company && company.role !== 'admin') setCurrentView('reports');
+      })
+      .catch((err) => {
+        console.error("Şirket bilgisi okunamadı:", err);
+        if (!cancelled) setCompanyError(true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCompany(false);
+      });
+    return () => { cancelled = true; };
+  }, [currentUserId, authTick]);
+
   const handleLogout = async () => {
     try { 
-      safeStorage.removeItem('override_admin_email');
       const { error } = await supabase.auth.signOut(); 
       if (error) throw error;
       setCurrentUser(null);
@@ -214,7 +211,6 @@ const App: React.FC = () => {
       setCurrentView('home');
     } catch (e) { 
       console.error("Çıkış hatası:", e);
-      safeStorage.removeItem('override_admin_email');
       setCurrentUser(null);
       safeStorage.removeItem('currentView');
       setCurrentView('home');
@@ -254,9 +250,8 @@ const App: React.FC = () => {
 
       if (uploadTarget === 'weight') {
         try {
-          const ai = new GoogleGenAI({ apiKey: process.env.API_KEY || process.env.GEMINI_API_KEY });
           const base64Data = resizedDataUrl.split(',')[1];
-          const response = await ai.models.generateContent({
+          const responseText = await generateContent({
              model: 'gemini-2.5-flash',
              contents: [
                 {
@@ -268,7 +263,7 @@ const App: React.FC = () => {
                 }
              ]
           });
-          const weightText = response.text?.trim() || "";
+          const weightText = responseText.trim();
           const weightMatch = weightText.match(/\d+/);
           if (weightMatch) {
             parsedWeight = parseInt(weightMatch[0], 10);
@@ -278,9 +273,8 @@ const App: React.FC = () => {
         }
       } else if (uploadTarget === 'button') {
         try {
-          const ai = new GoogleGenAI({ apiKey: process.env.API_KEY || process.env.GEMINI_API_KEY });
           const base64Data = resizedDataUrl.split(',')[1];
-          const response = await ai.models.generateContent({
+          const responseText = await generateContent({
              model: 'gemini-2.5-flash',
              contents: [
                 {
@@ -292,7 +286,7 @@ const App: React.FC = () => {
                 }
              ]
           });
-          const text = response.text?.trim() || "";
+          const text = responseText.trim();
           const cleanJson = text.replace(/```json|```/g, '').trim();
           const parsed = JSON.parse(cleanJson);
           if (parsed.buttonSize) {
@@ -474,24 +468,6 @@ const App: React.FC = () => {
         updatedDetails.push(accObj as any);
       }
 
-      // Şirket bilgilerini details içinde sakla (şirketler arası veri izolasyonu için)
-      const currentCompany = resolveUserCompany(currentUser);
-      const compIdx = updatedDetails.findIndex(d => d.label === 'company_info');
-      const compObj = {
-        id: 'company_info',
-        url: '',
-        label: 'company_info',
-        data: {
-          companyId: currentCompany.companyId,
-          companyName: currentCompany.companyName
-        }
-      };
-      if (compIdx >= 0) {
-        updatedDetails[compIdx] = compObj as any;
-      } else {
-        updatedDetails.push(compObj as any);
-      }
-
       const dbPayload = {
         user_id: currentUser.id,
         model_code: formData.modelCode,
@@ -576,14 +552,58 @@ const App: React.FC = () => {
 
   if (!currentUser) return <LoginPage />;
 
-  const userCompany = resolveUserCompany(currentUser);
+  const changePasswordModal = showChangePassword && (
+    <ChangePasswordModal
+      email={currentUser.email || ''}
+      onClose={() => setShowChangePassword(false)}
+      onSuccess={() => {
+        setShowChangePassword(false);
+        showNotification('Şifreniz başarıyla değiştirildi.', 'success');
+      }}
+    />
+  );
+
+  if (!userCompany) {
+    if (loadingCompany && !companyError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-background-light dark:bg-background-dark">
+           <div className="size-10 border-4 border-primary/20 border-t-primary rounded-full animate-spin"></div>
+        </div>
+      );
+    }
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background-light dark:bg-background-dark p-4">
+        <div className="w-full max-w-sm bg-white dark:bg-card-dark rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl p-8 flex flex-col items-center gap-4 text-center">
+          <span className="material-symbols-outlined text-[40px] text-amber-500">domain_disabled</span>
+          <p className="text-lg font-bold text-text-primary-light dark:text-text-primary-dark">
+            {companyError ? 'Şirket bilgisi okunamadı' : 'Hesabınız bir şirkete bağlı değil'}
+          </p>
+          <p className="text-sm text-text-secondary-light dark:text-text-secondary-dark">
+            {companyError
+              ? 'Bağlantınızı kontrol edip tekrar deneyin.'
+              : `${currentUser.email} hesabını şirketinize eklemesi için şirket yöneticinize başvurun.`}
+          </p>
+          <div className="flex gap-2">
+            <button onClick={() => setAuthTick(t => t + 1)} className="h-10 px-5 rounded-xl bg-primary text-white text-sm font-bold">Tekrar Dene</button>
+            <button onClick={handleLogout} className="h-10 px-5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold">Çıkış Yap</button>
+          </div>
+          <button onClick={() => setShowChangePassword(true)} className="text-xs font-bold text-primary hover:underline">Şifre Değiştir</button>
+        </div>
+        <Notifier notification={notification} onClose={() => setNotification(null)} />
+        {changePasswordModal}
+      </div>
+    );
+  }
+
   const isAdmin = userCompany.role === 'admin';
 
   return (
     <>
       <Notifier notification={notification} onClose={() => setNotification(null)} />
+      {changePasswordModal}
       <Header 
         onLogout={handleLogout} 
+        onChangePassword={() => setShowChangePassword(true)}
         userEmail={currentUser.email || ''} 
         companyName={userCompany.companyName}
         currentPage={currentView}
@@ -683,17 +703,6 @@ const App: React.FC = () => {
              <SampleCard sample={formData} id="export-card-capture" />
           </div>
         </div>
-      )}
-
-      {/* ASİSTAN MODÜLÜ */}
-      {currentView === 'home' && isAdmin && currentUser && (
-        <Assistant 
-          currentData={formData} 
-          onUpdateData={(newData) => {
-            setFormData(newData);
-            showNotification("Numune verileri asistan tarafından güncellendi!", 'success');
-          }} 
-        />
       )}
 
       {/* MODALLAR */}

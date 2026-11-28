@@ -1,5 +1,6 @@
 
 import React, { useState } from 'react';
+import { copyPngToClipboard, imageToPng, prefersNativeShare, safeFileName } from '../lib/captureCardUtils';
 
 interface PreviewModalProps {
   imageUrl: string;
@@ -12,79 +13,38 @@ interface PreviewModalProps {
 export const PreviewModal: React.FC<PreviewModalProps> = ({ imageUrl, onClose, onDownload, modelCode, customerName }) => {
   const [copiedStatus, setCopiedStatus] = useState(false);
   const [isCopying, setIsCopying] = useState(false);
-  
+  const isMobileShare = prefersNativeShare();
+
   const handleGeneralShare = async () => {
     try {
-      const response = await fetch(imageUrl);
-      const blob = await response.blob();
-      const safeModel = (modelCode || 'model').replace(/[^a-z0-9]/gi, '_');
-      const safeCustomer = (customerName || 'musteri').replace(/[^a-z0-9]/gi, '_');
-      const file = new File([blob], `${safeModel}_${safeCustomer}.jpg`, { type: 'image/jpeg' });
+      const blob = await (await fetch(imageUrl)).blob();
+      const file = new File([blob], safeFileName(modelCode, customerName), { type: 'image/jpeg' });
 
-      if (navigator.share && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: `Numune Kartı: ${modelCode}`,
-          text: `${modelCode} - ${customerName} teknik kartı.`,
-        });
+      if (navigator.share && navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: `Numune Kartı: ${modelCode}` });
       } else {
         alert("Tarayıcınız doğrudan paylaşımı desteklemiyor. Lütfen 'İndir' butonunu kullanın.");
       }
     } catch (error: any) {
-      if (error.name === 'AbortError') {
-        console.log('Paylaşım kullanıcı tarafından iptal edildi.');
-        return;
-      }
+      if (error?.name === 'AbortError') return;
       console.error('Paylaşım sırasında bir hata oluştu:', error);
       alert("Paylaşım sırasında bir sorun oluştu. Lütfen görseli indirip manuel paylaşmayı deneyin.");
     }
   };
 
-  const handleWhatsAppCopy = async () => {
-    try {
-      setIsCopying(true);
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.src = imageUrl;
-      await new Promise((resolve, reject) => {
-        img.onload = resolve;
-        img.onerror = reject;
-      });
-
-      const canvas = document.createElement("canvas");
-      canvas.width = img.width;
-      canvas.height = img.height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) throw new Error("Tuval hazırlanamadı.");
-      ctx.drawImage(img, 0, 0);
-
-      canvas.toBlob(async (pngBlob) => {
-        if (!pngBlob) {
-          alert("Görsel dönüştürülemedi!");
-          setIsCopying(false);
-          return;
-        }
-        try {
-          await navigator.clipboard.write([
-            new ClipboardItem({
-              "image/png": pngBlob
-            })
-          ]);
-          setCopiedStatus(true);
-          setIsCopying(false);
-          setTimeout(() => setCopiedStatus(false), 8000);
-        } catch (err) {
-          console.error("Panoya yazma hatası:", err);
-          alert("Görsel kopyalanamadı. Tarayıcınızın panoya yazma izinlerini kontrol edin.");
-          setIsCopying(false);
-        }
-      }, "image/png");
-
-    } catch (error) {
-      console.error(error);
-      alert("Hata oluştu. Lütfen JPG indirmeyi deneyin.");
-      setIsCopying(false);
-    }
+  // Panoya yazma tıklama anında başlatılır (Safari şartı); PNG hazırlanırken tarayıcı bekler
+  const handleWhatsAppCopy = () => {
+    setIsCopying(true);
+    copyPngToClipboard(imageToPng(imageUrl))
+      .then(() => {
+        setCopiedStatus(true);
+        setTimeout(() => setCopiedStatus(false), 8000);
+      })
+      .catch((err) => {
+        console.error("Panoya yazma hatası:", err);
+        alert("Görsel kopyalanamadı. Lütfen JPG olarak indirip paylaşın.");
+      })
+      .finally(() => setIsCopying(false));
   };
 
   return (
@@ -138,21 +98,29 @@ export const PreviewModal: React.FC<PreviewModalProps> = ({ imageUrl, onClose, o
              <span className="text-[10px] text-text-secondary-light font-bold uppercase tracking-widest">YÜKSEK ÇÖZÜNÜRLÜK AKTİF</span>
           </div>
           <div className="flex flex-wrap gap-3 w-full md:w-auto">
-            <button 
-              onClick={handleWhatsAppCopy} 
-              disabled={isCopying}
-              className={`flex-1 md:flex-none h-12 px-6 rounded-xl text-white font-black text-sm shadow-lg transition-all flex items-center justify-center gap-2 ${
-                isCopying 
-                  ? 'bg-slate-400 cursor-not-allowed' 
-                  : 'bg-emerald-600 hover:bg-emerald-700 active:scale-95 shadow-emerald-600/10'
-              }`}
-            >
-              <span className="material-symbols-outlined text-lg">content_copy</span> 
-              {isCopying ? "KOPYALANIYOR..." : "WHATSAPP İÇİN KART KOPYALA"}
-            </button>
-            <button onClick={handleGeneralShare} className="flex-1 md:flex-none h-12 px-6 rounded-xl bg-slate-800 text-white font-bold text-sm shadow-lg hover:bg-slate-900 transition-all flex items-center justify-center gap-2">
-              <span className="material-symbols-outlined text-lg">share</span> Paylaş
-            </button>
+            {isMobileShare ? (
+              <button onClick={handleGeneralShare} className="flex-1 md:flex-none h-12 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-sm shadow-lg transition-all flex items-center justify-center gap-2">
+                <span className="material-symbols-outlined text-lg">share</span> WHATSAPP'TA PAYLAŞ
+              </button>
+            ) : (
+              <>
+                <button 
+                  onClick={handleWhatsAppCopy} 
+                  disabled={isCopying}
+                  className={`flex-1 md:flex-none h-12 px-6 rounded-xl text-white font-black text-sm shadow-lg transition-all flex items-center justify-center gap-2 ${
+                    isCopying 
+                      ? 'bg-slate-400 cursor-not-allowed' 
+                      : 'bg-emerald-600 hover:bg-emerald-700 active:scale-95 shadow-emerald-600/10'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-lg">content_copy</span> 
+                  {isCopying ? "KOPYALANIYOR..." : "WHATSAPP İÇİN KART KOPYALA"}
+                </button>
+                <button onClick={handleGeneralShare} className="flex-1 md:flex-none h-12 px-6 rounded-xl bg-slate-800 text-white font-bold text-sm shadow-lg hover:bg-slate-900 transition-all flex items-center justify-center gap-2">
+                  <span className="material-symbols-outlined text-lg">share</span> Paylaş
+                </button>
+              </>
+            )}
             <button onClick={onDownload} className="flex-1 md:flex-none h-12 px-10 rounded-xl bg-primary text-white font-black text-sm shadow-xl shadow-primary/20 hover:bg-blue-600 transition-all flex items-center justify-center gap-2">
               <span className="material-symbols-outlined">download</span> JPG OLARAK İNDİR
             </button>

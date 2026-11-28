@@ -1,8 +1,9 @@
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 interface HeaderProps {
   onLogout?: () => void;
+  onChangePassword?: () => void;
   userEmail?: string;
   companyName?: string;
   onNavigate?: (page: 'home' | 'reports') => void;
@@ -14,6 +15,7 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({ 
   onLogout, 
+  onChangePassword,
   userEmail, 
   companyName = "TextileManager",
   onNavigate, 
@@ -23,6 +25,18 @@ export const Header: React.FC<HeaderProps> = ({
   isAdmin = false
 }) => {
   const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
+
+  // Başlığın yüksekliğini CSS değişkeni olarak yayınla: altındaki yapışkan (sticky) alanlar buna göre durur
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const update = () => document.documentElement.style.setProperty('--header-h', `${el.offsetHeight}px`);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const handleLogoutClick = () => {
     setShowProfileMenu(false);
@@ -32,7 +46,7 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="flex flex-col border-b border-solid border-slate-200 dark:border-slate-800 bg-card-light dark:bg-card-dark sticky top-0 z-[100] print:hidden">
+    <header ref={headerRef} className="flex flex-col border-b border-solid border-slate-200 dark:border-slate-800 bg-card-light dark:bg-card-dark sticky top-0 z-[100] print:hidden">
       <div className="flex items-center justify-between whitespace-nowrap px-3 sm:px-6 py-2.5 sm:py-3 gap-2">
         <div className="flex items-center gap-3 sm:gap-8 min-w-0">
           <div 
@@ -181,6 +195,17 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
 
                   <div className="h-px bg-slate-100 dark:bg-slate-800 my-2"></div>
+                  <button 
+                    type="button"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      onChangePassword?.();
+                    }}
+                    className="w-full flex items-center gap-3 px-4 py-2.5 text-xs font-bold text-text-primary-light dark:text-text-primary-dark hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">key</span>
+                    Şifre Değiştir
+                  </button>
                   <button 
                     type="button"
                     onClick={handleLogoutClick}

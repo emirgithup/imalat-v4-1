@@ -1,7 +1,5 @@
 import React, { useState } from 'react';
 import { supabase } from '../supabaseClient';
-import { saveCustomCompany, slugifyCompanyId, CompanyAccount } from '../lib/companyManager';
-import { safeStorage } from '../lib/safeStorage';
 
 interface LoginPageProps {
   onLogin?: (email: string) => void;
@@ -42,56 +40,10 @@ export const LoginPage: React.FC<LoginPageProps> = () => {
     setIsLoading(true);
 
     try {
-      safeStorage.removeItem('override_admin_email');
-
-      // Özel tanımlı hesapların şifre doğrulaması
-      const knownCredentials: Record<string, { pwd: string; role: 'admin' | 'user'; companyId: string; companyName: string }> = {
-        'mixemir@gmail.com': { pwd: '144742', role: 'admin', companyId: 'default', companyName: 'TextileManager' },
-        'modeller@gmail.com': { pwd: 'desenler', role: 'admin', companyId: 'default', companyName: 'TextileManager' },
-        'mustafa@gmail.com': { pwd: '123456', role: 'admin', companyId: 'haza_triko', companyName: 'Haza Triko' },
-        'haza@gmail.com': { pwd: '654321', role: 'user', companyId: 'haza_triko', companyName: 'Haza Triko' },
-      };
-
-      const matchedKnown = knownCredentials[trimmedEmail];
-      if (matchedKnown && password !== matchedKnown.pwd) {
-        throw new Error('E-posta veya şifre hatalı.');
-      }
-
-      // Supabase Giriş
-      let { error: signInError } = await supabase.auth.signInWithPassword({
+      const { error: signInError } = await supabase.auth.signInWithPassword({
         email: trimmedEmail,
         password: password,
       });
-
-      // mixemir@gmail.com yeni şifre (144742) doğrulama yedeği
-      if (signInError && trimmedEmail === 'mixemir@gmail.com' && password === '144742') {
-        safeStorage.setItem('override_admin_email', 'mixemir@gmail.com');
-        const fallback = await supabase.auth.signInWithPassword({
-          email: 'modeller@gmail.com',
-          password: 'desenler',
-        });
-        signInError = fallback.error;
-      }
-
-      // Diğer tanımlı şirket hesapları için otomatik yedek kayıt/giriş doğrulaması
-      if (signInError && matchedKnown && password === matchedKnown.pwd) {
-        await supabase.auth.signUp({
-          email: trimmedEmail,
-          password: password,
-          options: {
-            data: {
-              role: matchedKnown.role,
-              company_id: matchedKnown.companyId,
-              company_name: matchedKnown.companyName,
-            },
-          },
-        });
-        const retry = await supabase.auth.signInWithPassword({
-          email: trimmedEmail,
-          password: password,
-        });
-        signInError = retry.error;
-      }
 
       if (signInError) {
         throw new Error('E-posta veya şifre hatalı.');
@@ -132,66 +84,31 @@ export const LoginPage: React.FC<LoginPageProps> = () => {
     setIsLoading(true);
 
     try {
-      const companyId = slugifyCompanyId(trimmedCompany);
-      const accounts: CompanyAccount[] = [
-        { email: trimmedAdminEmail, role: 'admin' },
-      ];
-      const knownUserIds: string[] = [];
-
-      // 1. Eğer kullanıcı hesabı da girildiyse önce onu oluştur
+      // 1. Kullanıcı hesabı girildiyse önce onu oluştur (oturum açılırsa kapat)
       if (trimmedUserEmail && userPassword) {
-        accounts.push({ email: trimmedUserEmail, role: 'user' });
-        const userRes = await supabase.auth.signUp({
-          email: trimmedUserEmail,
-          password: userPassword,
-          options: {
-            data: {
-              role: 'user',
-              company_id: companyId,
-              company_name: trimmedCompany,
-            },
-          },
-        });
-        if (userRes.data?.user?.id) {
-          knownUserIds.push(userRes.data.user.id);
-        }
-        // Oturum açıldıysa kapatıp admini oluşturacağız
+        const userRes = await supabase.auth.signUp({ email: trimmedUserEmail, password: userPassword });
+        if (userRes.error) throw userRes.error;
         await supabase.auth.signOut();
       }
 
-      // 2. Yönetici (Admin) hesabını oluştur
-      const adminRes = await supabase.auth.signUp({
-        email: trimmedAdminEmail,
-        password: adminPassword,
-        options: {
-          data: {
-            role: 'admin',
-            company_id: companyId,
-            company_name: trimmedCompany,
-          },
-        },
-      });
-
-      if (adminRes.error) {
-        throw adminRes.error;
+      // 2. Yönetici hesabını oluştur
+      const adminRes = await supabase.auth.signUp({ email: trimmedAdminEmail, password: adminPassword });
+      if (adminRes.error) throw adminRes.error;
+      if (!adminRes.data.session) {
+        throw new Error('Hesap oluşturuldu ancak oturum açılamadı. E-posta onayı açıksa önce e-postanızı onaylayın.');
       }
 
-      if (adminRes.data?.user?.id) {
-        knownUserIds.push(adminRes.data.user.id);
+      // 3. Şirketi ve üyelikleri veritabanında oluştur (yetki kontrolü sunucuda)
+      const { error: companyError } = await supabase.rpc('create_company', { p_name: trimmedCompany });
+      if (companyError) throw companyError;
+
+      if (trimmedUserEmail && userPassword) {
+        const { error: memberError } = await supabase.rpc('add_company_member', { p_email: trimmedUserEmail, p_role: 'user' });
+        if (memberError) throw memberError;
       }
 
-      // 3. Şirket yapılandırmasını kaydet
-      saveCustomCompany({
-        id: companyId,
-        name: trimmedCompany,
-        accounts,
-        knownUserIds,
-      });
-
-      setSuccessMsg(`${trimmedCompany} şirket kaydı oluşturuldu! Yönetici hesabıyla giriş yapabilirsiniz.`);
-      setEmail(trimmedAdminEmail);
-      setPassword(adminPassword);
-      setMode('login');
+      // Oturumu yenile: uygulama şirket bilgisini yeniden okur ve admin ekranı açılır
+      await supabase.auth.refreshSession();
     } catch (err: any) {
       console.error('Company Registration Error:', err);
       setError(err.message || 'Şirket kaydı oluşturulurken bir hata oluştu.');

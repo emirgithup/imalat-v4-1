@@ -1,9 +1,18 @@
 
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { supabase } from '../supabaseClient';
 import { SampleData } from '../types';
 import { PreviewModal } from './PreviewModal';
-import { isSampleOwnedByCompany } from '../lib/companyManager';
+import {
+  captureExportCard,
+  captureCardFile,
+  captureCardPng,
+  copyPngToClipboard,
+  imageToPng,
+  preloadCardCapture,
+  prefersNativeShare,
+  safeFileName,
+} from '../lib/captureCardUtils';
 
 interface ReportsPageProps {
   userId: string;
@@ -120,7 +129,7 @@ const isSearchMatch = (sample: SampleData, term: string): boolean => {
 /**
  * Kompakt ve Güvenilir Küçük Görsel Önizleme Bileşeni
  * Sadece mouse doğrudan bu küçük görsel ikonunun üzerindeyken açılır.
- * Boyut önceki devasa popup'a göre yarı yarıya küçültülmüştür (~180px).
+ * Önizleme boyutu 320px.
  */
 const ThumbnailZoom: React.FC<{
   src: string;
@@ -157,23 +166,21 @@ const ThumbnailZoom: React.FC<{
             onClick(e as any);
           }
         }}
-        className={`size-4.5 rounded-md border ${borderColor} shadow-xs overflow-hidden cursor-pointer bg-white flex items-center justify-center hover:scale-105 transition-transform print:hidden`}
+        className={`size-[18px] rounded-md border ${borderColor} shadow-xs overflow-hidden cursor-pointer bg-white flex items-center justify-center hover:scale-105 transition-transform print:hidden`}
         title="Tam ekran büyütmek için tıklayın"
       >
-        <img src={src} className="w-full h-full object-cover" alt={alt} />
+        <img src={src} loading="lazy" decoding="async" className="w-full h-full object-cover" alt={alt} />
       </div>
 
-      {/* Sadece mouse ikonun üzerindeyken açılan yarı yarıya küçültülmüş önizleme kutusu */}
+      {/* Sadece mouse ikonun üzerindeyken açılan önizleme kutusu */}
       {isHovered && (
-        <div 
-          className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 w-44 h-44 bg-white dark:bg-slate-900 rounded-xl shadow-2xl border-2 border-slate-300 dark:border-slate-700 z-40 pointer-events-none p-1 flex flex-col items-center justify-center animate-in fade-in zoom-in-95 duration-150"
-          style={{ width: '180px', height: '180px' }}
-        >
-          <div className="w-full h-full rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 flex items-center justify-center relative p-1">
-            <img 
-              src={src} 
-              className="max-w-full max-h-full w-auto h-auto object-contain block rounded" 
-              alt={alt} 
+        // Kutu resmin kendi oranını alır (en fazla 320px): kenarlarda boşluk kalmaz
+        <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 rounded-xl shadow-2xl border-2 border-slate-300 dark:border-slate-700 z-40 pointer-events-none overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+          <div className="relative">
+            <img
+              src={src}
+              className="block w-auto h-auto max-w-[320px] max-h-[320px]"
+              alt={alt}
             />
             <span className={`absolute top-1.5 left-1.5 text-[8px] font-black px-1.5 py-0.5 rounded shadow-sm ${badgeColor}`}>
               {badgeText}
@@ -212,27 +219,28 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     setImagePos({ x: 0, y: 0 });
   };
 
-  const handleCopyImage = async (url: string) => {
+  // Panoya yazma tıklama anında başlatılır (Safari şartı); PNG hazırlanırken tarayıcı bekler
+  const handleCopyImage = (url: string) => {
     if (!url) return;
-    try {
-      const response = await fetch(url);
-      const blob = await response.blob();
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          [blob.type]: blob
-        })
-      ]);
-      if (onNotify) onNotify("Resim başarıyla kopyalandı!", "success");
-    } catch (err) {
-      console.error(err);
-      if (onNotify) onNotify("Resim kopyalanamadı. Tarayıcınız desteklemiyor olabilir.", "error");
-    }
+    copyPngToClipboard(imageToPng(url))
+      .then(() => onNotify?.("Resim başarıyla kopyalandı!", "success"))
+      .catch((err) => {
+        console.error(err);
+        onNotify?.("Resim kopyalanamadı. Tarayıcınız desteklemiyor olabilir.", "error");
+      });
   };
   
   // Preview Modal State
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewData, setPreviewData] = useState<{model: string, customer: string} | null>(null);
   const [isCopiedDirectly, setIsCopiedDirectly] = useState(false);
+
+  // Yüzlerce kart (ve fotoğrafı) aynı anda çizilmesin: aşağı kaydırdıkça parça parça gösterilir
+  const PAGE_SIZE = 24;
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => { preloadCardCapture(); }, []);
 
   const formatDate = (dateStr: string) => {
     if (!dateStr) return "-";
@@ -272,9 +280,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         .select('*')
         .order('updated_at', { ascending: false });
       if (error) throw error;
-      const companySamples = (data || []).filter((item: any) =>
-        isSampleOwnedByCompany(item, companyId)
-      );
+      // Şirket filtresi veritabanında RLS ile uygulanır
+      const companySamples = data || [];
       setSamples(companySamples.map((item: any) => {
         const accDetail = item.details?.find((d: any) => d.label === 'accessories')?.data;
         const rawButtonCount = accDetail?.buttonCount !== undefined && accDetail?.buttonCount !== '' 
@@ -363,511 +370,66 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     });
   }, [samples, selectedCustomer, statusFilter, searchTerm]);
 
-  const handleGeneratePreview = async (sampleId: string, modelCode: string, customerName: string) => {
-    const cardElement = document.getElementById(`sample-card-${sampleId}`);
-    if (!cardElement) return;
-    setIsCapturing(sampleId);
-    
-    try {
-      // @ts-ignore
-      const canvas = await window.html2canvas(cardElement, {
-        useCORS: true,
-        scale: 4, // Yüksek kalite
-        width: 250, 
-        windowWidth: 250,
-        backgroundColor: "#ffffff",
-        logging: false,
-        onclone: (clonedDoc) => {
-          const card = clonedDoc.getElementById(`sample-card-${sampleId}`);
-          if (card) {
-            // Ana Kart Stilleri
-            card.style.width = '250px';
-            card.style.height = 'auto'; 
-            card.style.minHeight = 'auto';
-            card.style.borderRadius = '0';
-            card.style.border = 'none';
-            card.style.padding = '0';
-            card.style.display = 'flex';
-            card.style.flexDirection = 'column';
-            card.style.boxShadow = 'none';
-            card.style.fontFamily = 'Arial, sans-serif'; // Garantili font
+  useEffect(() => { setVisibleCount(PAGE_SIZE); }, [selectedCustomer, statusFilter, searchTerm]);
 
-            // Gizlenecek elementler
-            const hiddenEls = card.querySelectorAll('.print\\:hidden');
-            hiddenEls.forEach(el => {
-              (el as HTMLElement).style.display = 'none';
-            });
+  const hasMore = visibleCount < filteredSamples.length;
+  useEffect(() => {
+    const el = loadMoreRef.current;
+    if (!el || !hasMore) return;
+    const observer = new IntersectionObserver(
+      (entries) => { if (entries[0].isIntersecting) setVisibleCount((c) => c + PAGE_SIZE); },
+      { rootMargin: '1200px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMore, visibleCount]);
 
-            // --- GÖRSEL ALANI DÜZELTMELERİ ---
-            const badges = card.querySelectorAll('.img-badge');
-            badges.forEach(b => {
-               const el = b as HTMLElement;
-               const text = el.innerText;
-               
-               // Renkleri netleştir
-               if(text.includes('MODEL')) el.style.backgroundColor = '#eef2ff'; 
-               else el.style.backgroundColor = '#ecfeff';
-               el.style.borderColor = '#cbd5e1';
-               
-               // Rozet içindeki metinlerin kesilmesini önle
-               const pTags = el.querySelectorAll('p');
-               pTags.forEach(p => {
-                 p.style.lineHeight = '1.4';
-                 p.style.paddingBottom = '4px'; // Harf kuyrukları için ekstra boşluk
-                 p.style.marginBottom = '0';
-                 p.style.overflow = 'visible';
-                 p.style.whiteSpace = 'normal'; // Satır sarmaya izin ver gerekirse
-               });
-            });
-
-            // Mühür Alanı Düzeltmeleri
-            const stampTexts = card.querySelectorAll('.stamp-container span');
-            stampTexts.forEach(s => {
-                (s as HTMLElement).style.lineHeight = '1.2';
-                (s as HTMLElement).style.paddingBottom = '2px';
-            });
-            
-            // ROZET (Status Pill) Düzeltmesi - GÖRÜNÜRLÜK FIX
-            const statusPill = card.querySelector('.status-pill');
-            if(statusPill) {
-               const el = statusPill as HTMLElement;
-               const textSpan = el.querySelector('span');
-               const isApproved = textSpan?.innerText.includes('ONAYLI');
-
-               // Container Stilleri - DİNAMİK GENİŞLİK
-               el.style.width = 'auto'; // İçeriğe göre genişle
-               el.style.minWidth = '50px';
-               el.style.display = 'flex'; // inline-flex yerine flex daha güvenli olabilir
-               el.style.justifyContent = 'center';
-               el.style.alignItems = 'center'; 
-               
-               // Padding ayarı
-               el.style.padding = '6px 12px'; 
-               
-               el.style.borderRadius = '20px';
-               el.style.backgroundColor = isApproved ? '#10b981' : '#fb923c'; 
-               el.style.border = 'none';
-               el.style.opacity = '1';
-               el.style.visibility = 'visible';
-               
-               // Yazı Stilleri - KESİN GÖRÜNÜRLÜK
-               if (textSpan) {
-                   const span = textSpan as HTMLElement;
-                   span.style.color = '#000000'; // Siyah
-                   span.style.fontSize = '9px';
-                   span.style.fontWeight = '900';
-                   span.style.letterSpacing = '0.1em';
-                   span.style.lineHeight = '1.2'; 
-                   span.style.whiteSpace = 'nowrap';
-                   span.style.padding = '0'; 
-                   span.style.margin = '0';
-                   span.style.display = 'block';
-                   span.style.position = 'relative';
-                   span.style.zIndex = '10';
-               }
-            }
-
-            const imgArea = card.querySelector('.img-area');
-            if (imgArea) {
-              (imgArea as HTMLElement).style.height = 'auto';
-              (imgArea as HTMLElement).style.minHeight = '220px'; // Biraz daha yüksek
-              (imgArea as HTMLElement).style.flex = 'none';
-              (imgArea as HTMLElement).style.borderBottom = '1px solid #e2e8f0';
-              (imgArea as HTMLElement).style.display = 'block';
-
-              const img = imgArea.querySelector('img');
-              if(img) {
-                  img.style.padding = '0';
-                  img.style.width = '100%';
-                  img.style.height = 'auto';
-                  img.style.objectFit = 'contain';
-                  img.style.position = 'relative';
-              }
-            }
-
-            // --- İÇERİK ALANI DÜZELTMELERİ ---
-            const contentArea = card.querySelector('.content-area');
-            if (contentArea) {
-              (contentArea as HTMLElement).style.padding = '10px';
-              (contentArea as HTMLElement).style.gap = '6px';
-              
-              // Grid yapısını yeniden oluştur (html2canvas grid gap sorunlarını önlemek için)
-              const grids = contentArea.querySelectorAll('.grid');
-              const allItems: HTMLElement[] = [];
-              grids.forEach(g => {
-                g.querySelectorAll(':scope > div').forEach(i => allItems.push(i as HTMLElement));
-                g.remove();
-              });
-
-              const newGrid = clonedDoc.createElement('div');
-              newGrid.style.display = 'grid';
-              newGrid.style.gridTemplateColumns = 'repeat(2, 1fr)';
-              newGrid.style.gap = '6px'; // Gap artırıldı
-
-              const colorMap: Record<string, { bg: string, border: string }> = {
-                'TARİH': { bg: '#f1f5f9', border: '#e2e8f0' },
-                'FİRMA': { bg: '#ffedd5', border: '#fed7aa' },
-                'BEDEN': { bg: '#ede9fe', border: '#ddd6fe' },
-                'GRAMAJ': { bg: '#ffe4e6', border: '#fecdd3' },
-                'SÜRE': { bg: '#e0f2fe', border: '#bae6fd' },
-                'KRİTİK': { bg: '#fef3c7', border: '#fde68a' },
-                'İPLİK CİNSİ': { bg: '#d1fae5', border: '#a7f3d0' },
-                'DÜĞME (ÇAP \\ ADET)': { bg: '#ccfbf1', border: '#99f6e4' },
-                'DÜĞME (ÇAP / ADET)': { bg: '#ccfbf1', border: '#99f6e4' },
-                'DÜĞME': { bg: '#ccfbf1', border: '#99f6e4' },
-                'FERMUAR BOYU': { bg: '#fae8ff', border: '#f5d0fe' },
-                'FERMUAR': { bg: '#fae8ff', border: '#f5d0fe' }
-              };
-
-              allItems.forEach(item => {
-                const labelEl = item.querySelector('span.label-text');
-                const labelText = labelEl ? (labelEl as HTMLElement).innerText.trim() : '';
-                const style = colorMap[labelText] || { bg: '#f8fafc', border: '#cbd5e1' };
-
-                // Kutu Stilleri (Kompakt ve Dengeli)
-                item.style.padding = '4px 3px';
-                item.style.minHeight = '42px';
-                item.style.height = 'auto';
-                item.style.border = `1px solid ${style.border}`;
-                item.style.backgroundColor = style.bg;
-                item.style.display = 'flex';
-                item.style.flexDirection = 'column';
-                item.style.alignItems = 'center';
-                item.style.justifyContent = 'center';
-                item.style.borderRadius = '7px';
-                item.style.overflow = 'visible'; // Taşan yazıları kesme
-                
-                // Label Stilleri
-                const labels = item.querySelectorAll('span.label-text');
-                labels.forEach(l => { 
-                    (l as HTMLElement).style.fontSize = '8px';
-                    (l as HTMLElement).style.fontWeight = '900';
-                    (l as HTMLElement).style.color = '#475569';
-                    (l as HTMLElement).style.marginBottom = '1.5px';
-                    (l as HTMLElement).style.display = 'block';
-                });
-                
-                // Değer Stilleri
-                const vals = item.querySelectorAll('span.val-text');
-                vals.forEach(v => { 
-                    (v as HTMLElement).style.fontSize = '12px';
-                    (v as HTMLElement).style.fontWeight = '900'; 
-                    (v as HTMLElement).style.color = '#000000';
-                    (v as HTMLElement).style.lineHeight = '1.3';
-                    (v as HTMLElement).style.paddingBottom = '2px';
-                    (v as HTMLElement).style.display = 'block';
-                    (v as HTMLElement).style.overflow = 'visible';
-                });
-
-                // Saat Stilleri
-                const timeTexts = item.querySelectorAll('span.time-text');
-                timeTexts.forEach(t => { 
-                    (t as HTMLElement).style.fontSize = '7.5px';
-                    (t as HTMLElement).style.fontWeight = '800'; 
-                    (t as HTMLElement).style.color = '#64748b';
-                    (t as HTMLElement).style.marginTop = '1px'; 
-                    (t as HTMLElement).style.display = 'block';
-                    (t as HTMLElement).style.overflow = 'visible';
-                });
-
-                if (labelText.includes('İPLİK')) {
-                   item.style.gridColumn = '1 / -1';
-                }
-                newGrid.appendChild(item);
-              });
-              contentArea.insertBefore(newGrid, contentArea.firstChild);
-            }
-
-            const notes = card.querySelector('.notes-area');
-            if (notes) {
-              (notes as HTMLElement).style.marginTop = '6px';
-              (notes as HTMLElement).style.backgroundColor = '#fffbeb'; 
-              (notes as HTMLElement).style.padding = '10px 12px';
-              (notes as HTMLElement).style.border = '1px solid #fde68a';
-              (notes as HTMLElement).style.borderRadius = '10px';
-              const p = notes.querySelector('p');
-              if (p) { 
-                p.style.fontSize = '10.5px'; 
-                p.style.fontWeight = '900'; 
-                p.style.lineHeight = '1.4'; 
-                p.style.color = '#000000';
-                p.style.whiteSpace = 'pre-wrap';
-                p.style.wordBreak = 'break-word';
-                p.style.paddingBottom = '2px';
-              }
-            }
-          }
-        }
-      });
-      
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
-      setPreviewUrl(dataUrl);
-      setPreviewData({ model: modelCode, customer: customerName });
-
-    } catch (err) { 
-      console.error(err); 
-      alert("Görsel oluşturulurken bir hata oluştu.");
-    } finally { 
-      setIsCapturing(null); 
+  const handleGeneratePreview = async (sample: SampleData) => {
+    setIsCapturing(sample.id!);
+    const dataUrl = await captureExportCard(`sample-card-${sample.id}`);
+    setIsCapturing(null);
+    if (!dataUrl) {
+      onNotify?.("Görsel oluşturulurken bir hata oluştu.", "error");
+      return;
     }
+    setPreviewUrl(dataUrl);
+    setPreviewData({ model: sample.modelCode, customer: sample.customerName });
   };
 
-  const handleWhatsAppDirectShare = async (sampleId: string) => {
-    const cardElement = document.getElementById(`sample-card-${sampleId}`);
-    if (!cardElement) return;
-    setIsCapturing(sampleId);
-    
+  /**
+   * Telefonda: kart görseli sistem paylaşım menüsüyle gönderilir (WhatsApp seçilir).
+   * Bilgisayarda: kart panoya kopyalanır, WhatsApp'ta CTRL+V ile yapıştırılır.
+   */
+  const handleWhatsAppShare = async (sample: SampleData) => {
+    const elementId = `sample-card-${sample.id}`;
+    setIsCapturing(sample.id!);
     try {
-      // @ts-ignore
-      const canvas = await window.html2canvas(cardElement, {
-        useCORS: true,
-        scale: 4, // Yüksek kalite
-        width: 250, 
-        windowWidth: 250,
-        backgroundColor: "#ffffff",
-        logging: false,
-        onclone: (clonedDoc) => {
-          const card = clonedDoc.getElementById(`sample-card-${sampleId}`);
-          if (card) {
-            // Ana Kart Stilleri
-            card.style.width = '250px';
-            card.style.height = 'auto'; 
-            card.style.minHeight = 'auto';
-            card.style.borderRadius = '0';
-            card.style.border = 'none';
-            card.style.padding = '0';
-            card.style.display = 'flex';
-            card.style.flexDirection = 'column';
-            card.style.boxShadow = 'none';
-            card.style.fontFamily = 'Arial, sans-serif'; // Garantili font
-
-            // Gizlenecek elementler
-            const hiddenEls = card.querySelectorAll('.print\\:hidden');
-            hiddenEls.forEach(el => {
-              (el as HTMLElement).style.display = 'none';
-            });
-
-            // --- GÖRSEL ALANI DÜZELTMELERİ ---
-            const badges = card.querySelectorAll('.img-badge');
-            badges.forEach(b => {
-               const el = b as HTMLElement;
-               const text = el.innerText;
-               
-               // Renkleri netleştir
-               if(text.includes('MODEL')) el.style.backgroundColor = '#eef2ff'; 
-               else el.style.backgroundColor = '#ecfeff';
-               el.style.borderColor = '#cbd5e1';
-               
-               // Rozet içindeki metinlerin kesilmesini önle
-               const pTags = el.querySelectorAll('p');
-               pTags.forEach(p => {
-                 p.style.lineHeight = '1.4';
-                 p.style.paddingBottom = '4px'; // Harf kuyrukları için ekstra boşluk
-                 p.style.marginBottom = '0';
-                 p.style.overflow = 'visible';
-                 p.style.whiteSpace = 'normal'; // Satır sarmaya izin ver gerekirse
-               });
-            });
-
-            // Mühür Alanı Düzeltmeleri
-            const stampTexts = card.querySelectorAll('.stamp-container span');
-            stampTexts.forEach(s => {
-                (s as HTMLElement).style.lineHeight = '1.2';
-                (s as HTMLElement).style.paddingBottom = '2px';
-            });
-            
-            // ROZET (Status Pill) Düzeltmesi - GÖRÜNÜRLÜK FIX
-            const statusPill = card.querySelector('.status-pill');
-            if(statusPill) {
-               const el = statusPill as HTMLElement;
-               const textSpan = el.querySelector('span');
-               const isApproved = textSpan?.innerText.includes('ONAYLI');
-
-               // Container Stilleri - DİNAMİK GENİŞLİK
-               el.style.width = 'auto'; // İçeriğe göre genişle
-               el.style.minWidth = '50px';
-               el.style.display = 'flex';
-               el.style.justifyContent = 'center';
-               el.style.alignItems = 'center'; 
-               el.style.padding = '6px 12px'; 
-               el.style.borderRadius = '20px';
-               el.style.backgroundColor = isApproved ? '#10b981' : '#fb923c'; 
-               el.style.border = 'none';
-               el.style.opacity = '1';
-               el.style.visibility = 'visible';
-               
-               if (textSpan) {
-                   const span = textSpan as HTMLElement;
-                   span.style.color = '#000000'; // Siyah
-                   span.style.fontSize = '9px';
-                   span.style.fontWeight = '900';
-                   span.style.letterSpacing = '0.1em';
-                   span.style.lineHeight = '1.2'; 
-                   span.style.whiteSpace = 'nowrap';
-                   span.style.padding = '0'; 
-                   span.style.margin = '0';
-                   span.style.display = 'block';
-                   span.style.position = 'relative';
-                   span.style.zIndex = '10';
-               }
-            }
-
-            const imgArea = card.querySelector('.img-area');
-            if (imgArea) {
-              (imgArea as HTMLElement).style.height = 'auto';
-              (imgArea as HTMLElement).style.minHeight = '220px';
-              (imgArea as HTMLElement).style.flex = 'none';
-              (imgArea as HTMLElement).style.borderBottom = '1px solid #e2e8f0';
-              (imgArea as HTMLElement).style.display = 'block';
-
-              const img = imgArea.querySelector('img');
-              if(img) {
-                  img.style.padding = '0';
-                  img.style.width = '100%';
-                  img.style.height = 'auto';
-                  img.style.objectFit = 'contain';
-                  img.style.position = 'relative';
-              }
-            }
-
-            // --- İÇERİK ALANI DÜZELTMELERİ ---
-            const contentArea = card.querySelector('.content-area');
-            if (contentArea) {
-              (contentArea as HTMLElement).style.padding = '10px';
-              (contentArea as HTMLElement).style.gap = '6px';
-              
-              const grids = contentArea.querySelectorAll('.grid');
-              const allItems: HTMLElement[] = [];
-              grids.forEach(g => {
-                g.querySelectorAll(':scope > div').forEach(i => allItems.push(i as HTMLElement));
-                g.remove();
-              });
-
-              const newGrid = clonedDoc.createElement('div');
-              newGrid.style.display = 'grid';
-              newGrid.style.gridTemplateColumns = 'repeat(2, 1fr)';
-              newGrid.style.gap = '6px';
-
-              const colorMap: Record<string, { bg: string, border: string }> = {
-                'TARİH': { bg: '#f1f5f9', border: '#e2e8f0' },
-                'FİRMA': { bg: '#ffedd5', border: '#fed7aa' },
-                'BEDEN': { bg: '#ede9fe', border: '#ddd6fe' },
-                'GRAMAJ': { bg: '#ffe4e6', border: '#fecdd3' },
-                'SÜRE': { bg: '#e0f2fe', border: '#bae6fd' },
-                'KRİTİK': { bg: '#fef3c7', border: '#fde68a' },
-                'İPLİK CİNSİ': { bg: '#d1fae5', border: '#a7f3d0' },
-                'DÜĞME (ÇAP \\ ADET)': { bg: '#ccfbf1', border: '#99f6e4' },
-                'DÜĞME (ÇAP / ADET)': { bg: '#ccfbf1', border: '#99f6e4' },
-                'DÜĞME': { bg: '#ccfbf1', border: '#99f6e4' },
-                'FERMUAR BOYU': { bg: '#fae8ff', border: '#f5d0fe' },
-                'FERMUAR': { bg: '#fae8ff', border: '#f5d0fe' }
-              };
-
-              allItems.forEach(item => {
-                const labelEl = item.querySelector('span.label-text');
-                const labelText = labelEl ? (labelEl as HTMLElement).innerText.trim() : '';
-                const style = colorMap[labelText] || { bg: '#f8fafc', border: '#cbd5e1' };
-
-                // Kutu Stilleri (Kompakt ve Dengeli)
-                item.style.padding = '4px 3px';
-                item.style.minHeight = '42px';
-                item.style.height = 'auto';
-                item.style.border = `1px solid ${style.border}`;
-                item.style.backgroundColor = style.bg;
-                item.style.display = 'flex';
-                item.style.flexDirection = 'column';
-                item.style.alignItems = 'center';
-                item.style.justifyContent = 'center';
-                item.style.borderRadius = '7px';
-                item.style.overflow = 'visible';
-                
-                const labels = item.querySelectorAll('span.label-text');
-                labels.forEach(l => { 
-                    (l as HTMLElement).style.fontSize = '8px';
-                    (l as HTMLElement).style.fontWeight = '900';
-                    (l as HTMLElement).style.color = '#475569';
-                    (l as HTMLElement).style.marginBottom = '1.5px';
-                    (l as HTMLElement).style.display = 'block';
-                });
-                
-                const vals = item.querySelectorAll('span.val-text');
-                vals.forEach(v => { 
-                    (v as HTMLElement).style.fontSize = '12px';
-                    (v as HTMLElement).style.fontWeight = '900'; 
-                    (v as HTMLElement).style.color = '#000000';
-                    (v as HTMLElement).style.lineHeight = '1.3';
-                    (v as HTMLElement).style.paddingBottom = '2px';
-                    (v as HTMLElement).style.display = 'block';
-                    (v as HTMLElement).style.overflow = 'visible';
-                });
-
-                const timeTexts = item.querySelectorAll('span.time-text');
-                timeTexts.forEach(t => { 
-                    (t as HTMLElement).style.fontSize = '7.5px';
-                    (t as HTMLElement).style.fontWeight = '800'; 
-                    (t as HTMLElement).style.color = '#64748b';
-                    (t as HTMLElement).style.marginTop = '1px'; 
-                    (t as HTMLElement).style.display = 'block';
-                    (t as HTMLElement).style.overflow = 'visible';
-                });
-
-                if (labelText.includes('İPLİK')) {
-                   item.style.gridColumn = '1 / -1';
-                }
-                newGrid.appendChild(item);
-              });
-              contentArea.insertBefore(newGrid, contentArea.firstChild);
-            }
-
-            const notes = card.querySelector('.notes-area');
-            if (notes) {
-              (notes as HTMLElement).style.marginTop = '6px';
-              (notes as HTMLElement).style.backgroundColor = '#fffbeb'; 
-              (notes as HTMLElement).style.padding = '10px 12px';
-              (notes as HTMLElement).style.border = '1px solid #fde68a';
-              (notes as HTMLElement).style.borderRadius = '10px';
-              const p = notes.querySelector('p');
-              if (p) { 
-                p.style.fontSize = '10.5px'; 
-                p.style.fontWeight = '900'; 
-                p.style.lineHeight = '1.4'; 
-                p.style.color = '#000000';
-                p.style.whiteSpace = 'pre-wrap';
-                p.style.wordBreak = 'break-word';
-                p.style.paddingBottom = '2px';
-              }
-            }
+      if (prefersNativeShare()) {
+        const file = await captureCardFile(elementId, safeFileName(sample.modelCode, sample.customerName));
+        if (navigator.canShare?.({ files: [file] })) {
+          try {
+            await navigator.share({ files: [file], title: `Numune Kartı: ${sample.modelCode}` });
+            return;
+          } catch (err: any) {
+            if (err?.name === 'AbortError') return; // Kullanıcı vazgeçti
+            // Görsel hazırlanırken tıklama izni dolmuş olabilir: önizlemedeki Paylaş butonuyla devam edilir
           }
         }
-      });
-      
-      canvas.toBlob(async (blob) => {
-        if (!blob) {
-          alert("Görsel dönüştürülemedi!");
-          return;
-        }
-        try {
-          await navigator.clipboard.write([
-            new ClipboardItem({
-              "image/png": blob
-            })
-          ]);
-          setIsCopiedDirectly(true);
-          if (onNotify) {
-            onNotify("Kart kopyalandı! WhatsApp'ta doğrudan CTRL+V ile paylaşabilirsiniz.", "success");
-          }
-          setTimeout(() => setIsCopiedDirectly(false), 8000);
-        } catch (clipErr) {
-          console.error("Panoya yazma hatası:", clipErr);
-          alert("Görsel kopyalanamadı. Lütfen önizleme açarak veya tarayıcı izinlerini onaylayarak deneyin.");
-        }
-      }, "image/png");
+        setIsCapturing(null);
+        await handleGeneratePreview(sample);
+        return;
+      }
 
-    } catch (err) { 
-      console.error(err); 
-      alert("Hata oluştu. Lütfen önizleme üzerinden paylaşmayı deneyin.");
-    } finally { 
-      setIsCapturing(null); 
+      // Bilgisayar: panoya yazma await'ten önce başlatılmalı
+      await copyPngToClipboard(captureCardPng(elementId));
+      setIsCopiedDirectly(true);
+      onNotify?.("Kart kopyalandı! WhatsApp'ta CTRL+V ile yapıştırıp gönderebilirsiniz.", "success");
+      setTimeout(() => setIsCopiedDirectly(false), 8000);
+    } catch (err) {
+      console.error(err);
+      onNotify?.("Kart kopyalanamadı. Önizle'den indirip paylaşabilirsiniz.", "error");
+    } finally {
+      setIsCapturing(null);
     }
   };
 
@@ -883,8 +445,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   const handleDelete = async (id: string) => {
     if (!window.confirm("Bu numune kaydını silmek istediğinize emin misiniz?")) return;
-    await supabase.from('samples').delete().eq('id', id);
+    const { error, count } = await supabase.from('samples').delete({ count: 'exact' }).eq('id', id);
+    if (error || count === 0) {
+      console.error("Silme hatası:", error);
+      onNotify?.("Numune silinemedi. Yetkinizi kontrol edip tekrar deneyin.", "error");
+      return;
+    }
     setSamples(prev => prev.filter(s => s.id !== id));
+    onNotify?.("Numune silindi.", "success");
   };
 
   if (loading) return <div className="py-20 text-center font-black animate-pulse text-indigo-600 tracking-widest">ARŞİV YÜKLENİYOR...</div>;
@@ -944,16 +512,17 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
 
         {/* Gelişmiş Filtre ve Arama Çubuğu */}
-        <div className="bg-white dark:bg-card-dark rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm">
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+        <div className="sticky top-[var(--header-h,64px)] z-[90] -mx-4 md:mx-0 bg-white/95 dark:bg-card-dark/95 backdrop-blur md:rounded-2xl p-2 md:p-4 border-y md:border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="grid grid-cols-2 md:grid-cols-12 gap-2 md:gap-3 items-center">
             
             {/* Arama Kutusu */}
-            <div className="md:col-span-6 lg:col-span-5 relative">
-              <div className="flex items-center w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 transition-all px-3 gap-2">
+            <div className="col-span-2 md:col-span-5 relative">
+              <div className="flex items-center w-full h-10 md:h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 transition-all px-3 gap-2">
                 <span className="material-symbols-outlined text-slate-400 text-[20px] shrink-0">search</span>
                 <input 
-                  type="text"
-                  className="w-full bg-transparent border-none p-0 text-xs md:text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-0"
+                  type="search"
+                  enterKeyHint="search"
+                  className="w-full bg-transparent border-none p-0 text-base md:text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-0"
                   placeholder="Hassas ara: Model Kodu, Müşteri, İplik, Not..."
                   value={searchTerm}
                   onChange={(e) => onSearchChange?.(e.target.value)}
@@ -971,12 +540,12 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             </div>
 
             {/* Müşteri Seçim Açılır Menüsü */}
-            <div className="md:col-span-4 lg:col-span-4 relative">
+            <div className="col-span-1 md:col-span-3 lg:col-span-4 relative">
               <div className="relative">
                 <select
                   value={selectedCustomer}
                   onChange={(e) => setSelectedCustomer(e.target.value)}
-                  className="w-full h-11 pl-9 pr-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 text-xs md:text-sm font-bold text-slate-800 dark:text-slate-200 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none transition-all appearance-none cursor-pointer"
+                  className="w-full h-9 md:h-11 pl-9 pr-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 text-xs md:text-sm font-bold text-slate-800 dark:text-slate-200 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none transition-all appearance-none cursor-pointer"
                 >
                   <option value="ALL">🏢 Tüm Müşteriler ({samples.length} Numune)</option>
                   {customerList.map((c) => (
@@ -995,23 +564,23 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             </div>
 
             {/* Onay Filtresi & Sıfırlama Butonu */}
-            <div className="md:col-span-2 lg:col-span-3 flex items-center justify-end gap-2">
-              <div className="flex bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto">
+            <div className="col-span-1 md:col-span-4 lg:col-span-3 flex items-center justify-end gap-1.5 md:gap-2 min-w-0">
+              <div className="flex bg-slate-100 dark:bg-slate-800/80 p-0.5 md:p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto min-w-0">
                 <button
                   onClick={() => setStatusFilter('ALL')}
-                  className={`flex-1 sm:flex-none px-2.5 py-1 rounded-lg text-xs font-black transition-all ${statusFilter === 'ALL' ? 'bg-white dark:bg-card-dark text-indigo-600 dark:text-indigo-400 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'}`}
+                  className={`flex-1 sm:flex-none px-1 md:px-2.5 py-1 rounded-lg text-[11px] md:text-xs font-black whitespace-nowrap transition-all ${statusFilter === 'ALL' ? 'bg-white dark:bg-card-dark text-indigo-600 dark:text-indigo-400 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'}`}
                 >
                   Tümü
                 </button>
                 <button
                   onClick={() => setStatusFilter('APPROVED')}
-                  className={`flex-1 sm:flex-none px-2.5 py-1 rounded-lg text-xs font-black transition-all ${statusFilter === 'APPROVED' ? 'bg-emerald-500 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-emerald-600'}`}
+                  className={`flex-1 sm:flex-none px-1 md:px-2.5 py-1 rounded-lg text-[11px] md:text-xs font-black whitespace-nowrap transition-all ${statusFilter === 'APPROVED' ? 'bg-emerald-500 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-emerald-600'}`}
                 >
                   Onaylı
                 </button>
                 <button
                   onClick={() => setStatusFilter('PENDING')}
-                  className={`flex-1 sm:flex-none px-2.5 py-1 rounded-lg text-xs font-black transition-all ${statusFilter === 'PENDING' ? 'bg-orange-500 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-orange-600'}`}
+                  className={`flex-1 sm:flex-none px-1 md:px-2.5 py-1 rounded-lg text-[11px] md:text-xs font-black whitespace-nowrap transition-all ${statusFilter === 'PENDING' ? 'bg-orange-500 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-orange-600'}`}
                 >
                   Bekleyen
                 </button>
@@ -1024,7 +593,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                     onSearchChange?.('');
                     setStatusFilter('ALL');
                   }}
-                  className="h-11 px-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800/50 hover:bg-rose-100 font-bold text-xs flex items-center gap-1 shrink-0 transition-colors"
+                  className="h-9 md:h-11 px-2 md:px-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800/50 hover:bg-rose-100 font-bold text-xs flex items-center gap-1 shrink-0 transition-colors"
                   title="Tüm Filtreleri Temizle"
                 >
                   <span className="material-symbols-outlined text-[16px]">filter_alt_off</span>
@@ -1063,16 +632,17 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-x-6 gap-y-10">
-            {filteredSamples.map((sample) => (
-            <div key={sample.id} className="flex flex-col gap-3 group">
+          <>
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-x-2.5 gap-y-5 sm:gap-x-6 sm:gap-y-10">
+            {filteredSamples.slice(0, visibleCount).map((sample) => (
+            <div key={sample.id} className="flex flex-col gap-1.5 sm:gap-3 group min-w-0">
               
               <div 
                 id={`sample-card-${sample.id}`} 
-                className="bg-white dark:bg-card-dark rounded-[24px] shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col relative transition-all mx-auto w-full duration-300 hover:shadow-lg hover:-translate-y-1 hover:z-30"
+                className="card-compact bg-white dark:bg-card-dark rounded-[24px] shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col relative transition-all mx-auto w-full duration-300 hover:shadow-lg hover:-translate-y-1 hover:z-30"
               >
                 {isCapturing === sample.id && (
-                  <div className="absolute inset-0 z-50 bg-white/95 flex items-center justify-center font-black text-[10px] text-indigo-600 animate-pulse uppercase tracking-widest rounded-[24px]">
+                  <div className="absolute inset-0 z-50 bg-white/95 flex items-center justify-center font-black text-[10px] text-indigo-600 animate-pulse uppercase tracking-widest rounded-[24px] print:hidden">
                     Görsel Hazırlanıyor...
                   </div>
                 )}
@@ -1080,7 +650,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 <div className="img-area relative h-[280px] bg-slate-50 dark:bg-slate-900 flex items-center justify-center border-b border-slate-100 dark:border-slate-800/50 overflow-hidden group/image rounded-t-[24px]">
                   {sample.mainImage ? (
                     <>
-                      <img src={sample.mainImage} className="w-full h-full object-cover" alt="sample" />
+                      <img src={sample.mainImage} loading="lazy" decoding="async" className="w-full h-full object-cover" alt="sample" />
                       <div className="absolute inset-0 bg-black/40 opacity-0 group-hover/image:opacity-100 transition-opacity flex items-center justify-center gap-4 z-40 print:hidden">
                         <button onClick={(e) => { e.stopPropagation(); openFullImage(sample.mainImage); }} className="bg-white/90 text-slate-900 size-10 rounded-full flex items-center justify-center hover:bg-white hover:scale-110 transition-all shadow-lg" title="Göster">
                           <span className="material-symbols-outlined shrink-0 text-[20px]">visibility</span>
@@ -1094,7 +664,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                     <span className="material-symbols-outlined text-4xl text-slate-300">image_not_supported</span>
                   )}
                   
-                  <div className="absolute bottom-3 left-3 flex flex-col gap-1.5 items-start z-10 w-full pr-28">
+                  <div className="img-badges absolute bottom-3 left-3 flex flex-col gap-1.5 items-start z-10 w-full pr-28">
                     <div className="img-badge bg-indigo-100/95 dark:bg-indigo-900/30 backdrop-blur-sm px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800/50 shadow-md flex flex-col min-w-[90px]">
                       <span className="text-[7px] font-black text-indigo-600 dark:text-indigo-400 block uppercase tracking-wider mb-0.5">MODEL</span>
                       <p className="text-slate-900 dark:text-white font-black text-[13px] uppercase leading-normal truncate w-full pb-1">{sample.modelCode}</p>
@@ -1105,8 +675,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                     </div>
                   </div>
 
-                  <div className="absolute bottom-3 right-3 z-20">
-                    <div className={`${sample.isApproved ? 'bg-emerald-50' : 'bg-amber-50'} dark:bg-slate-900/90 border-2 ${sample.isApproved ? 'border-emerald-500' : 'border-orange-400'} border-double rounded-2xl p-2.5 shadow-xl transform -rotate-6 min-w-[80px]`}>
+                  <div className="stamp-wrap absolute bottom-3 right-3 z-20">
+                    <div className={`stamp ${sample.isApproved ? 'bg-emerald-50' : 'bg-amber-50'} dark:bg-slate-900/90 border-2 ${sample.isApproved ? 'border-emerald-500' : 'border-orange-400'} border-double rounded-2xl p-2.5 shadow-xl transform -rotate-6 min-w-[80px]`}>
                       
                       {/* Status Pill - Dynamic Structure & Width Auto */}
                       <div className={`status-pill w-auto inline-flex items-center justify-center rounded-full ${sample.isApproved ? 'bg-emerald-500' : 'bg-orange-400'} text-slate-950 shadow-sm mb-1 px-3 py-1`}>
@@ -1151,7 +721,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   <div className="grid grid-cols-2 gap-1.5">
                     <div className="bg-violet-100 dark:bg-violet-900/30 border border-violet-200 dark:border-violet-800/50 p-1.5 rounded-xl text-center flex flex-col justify-center min-h-[44px]">
                       <span className="label-text text-[7.5px] font-black text-violet-600 uppercase tracking-wider mb-0.5">BEDEN</span>
-                      <span className="val-text text-[13px] font-black text-slate-950 dark:text-white leading-normal pb-0.5">{sample.size}</span>
+                      <span className="val-text text-[13px] font-black text-slate-950 dark:text-white leading-normal pb-0.5">{sample.size || '-'}</span>
                     </div>
                     <div className="bg-rose-100 dark:bg-rose-900/30 border border-rose-200 dark:border-rose-800/50 p-1.5 rounded-xl text-center flex flex-col justify-center min-h-[44px]">
                       <span className="label-text text-[7.5px] font-black text-rose-600 uppercase tracking-wider mb-0.5">GRAMAJ</span>
@@ -1164,7 +734,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                             onClick={() => openFullImage(sample.weightImage!)} 
                           />
                         )}
-                        <span className="val-text text-[13px] font-black text-slate-950 dark:text-white leading-normal pb-0.5">{sample.weight}g</span>
+                        <span className="val-text text-[13px] font-black text-slate-950 dark:text-white leading-normal pb-0.5">{sample.weight || 0}g</span>
                       </div>
                     </div>
                   </div>
@@ -1173,11 +743,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   <div className="grid grid-cols-2 gap-1.5">
                     <div className="bg-sky-100 dark:bg-sky-900/30 border border-sky-200 dark:border-sky-800/50 p-1 rounded-xl text-center flex flex-col justify-center min-h-[40px]">
                       <span className="label-text text-[7.5px] font-black text-sky-600 uppercase tracking-wider mb-0.5">SÜRE</span>
-                      <span className="val-text text-[11px] font-black text-slate-950 dark:text-white leading-normal pb-0.5">{sample.productionTime} dk</span>
+                      <span className="val-text text-[11px] font-black text-slate-950 dark:text-white leading-normal pb-0.5">{sample.productionTime || 0} dk</span>
                     </div>
                     <div className="bg-amber-100 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800/50 p-1 rounded-xl text-center flex flex-col justify-center min-h-[40px]">
                       <span className="label-text text-[7.5px] font-black text-amber-600 uppercase tracking-wider mb-0.5">KRİTİK</span>
-                      <span className="val-text text-[11px] font-black text-slate-950 dark:text-white leading-normal pb-0.5">{sample.criticCount}</span>
+                      <span className="val-text text-[11px] font-black text-slate-950 dark:text-white leading-normal pb-0.5">{sample.criticCount ?? 0}</span>
                     </div>
                   </div>
 
@@ -1185,7 +755,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   <div className="grid grid-cols-1">
                      <div className="bg-emerald-100 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800/50 p-1.5 rounded-xl text-center flex flex-col justify-center min-h-[38px]">
                         <span className="label-text text-[7.5px] font-black text-emerald-600 uppercase tracking-wider mb-0.5">İPLİK CİNSİ</span>
-                        <span className="val-text text-[11px] font-black text-slate-950 dark:text-white truncate px-2 leading-normal pb-0.5">{sample.yarnType}</span>
+                        <span className="val-text text-[11px] font-black text-slate-950 dark:text-white truncate px-2 leading-normal pb-0.5">{sample.yarnType || '-'}</span>
                      </div>
                   </div>
 
@@ -1225,7 +795,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 </div>
               </div>
 
-              <div className="bg-white dark:bg-card-dark rounded-xl p-2 shadow-sm border border-slate-200 dark:border-slate-800 flex items-center gap-2 h-14">
+              <div className="card-actions bg-white dark:bg-card-dark rounded-xl p-1 sm:p-2 shadow-sm border border-slate-200 dark:border-slate-800 flex items-center gap-1 sm:gap-2 h-11 sm:h-14">
                   {isAdmin && (
                     <>
                       <button 
@@ -1233,26 +803,28 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                         className="flex-1 h-full bg-slate-50 dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 font-bold rounded-lg text-[10px] uppercase hover:bg-indigo-50 dark:hover:bg-slate-700 border border-slate-100 dark:border-slate-700 flex flex-col items-center justify-center gap-0.5 transition-colors"
                       >
                         <span className="material-symbols-outlined text-[18px]">edit_square</span>
-                        <span>Düzenle</span>
+                        <span className="hidden sm:inline">Düzenle</span>
                       </button>
                       <div className="w-px h-8 bg-slate-200 dark:bg-slate-700"></div>
                     </>
                   )}
                   <button 
-                    onClick={() => handleWhatsAppDirectShare(sample.id!)} 
+                    onClick={() => handleWhatsAppShare(sample)} 
+                    disabled={isCapturing !== null}
                     className="flex-1 h-full bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 dark:text-emerald-400 font-bold rounded-lg text-[10px] uppercase hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-100 dark:border-emerald-800/30 flex flex-col items-center justify-center gap-0.5 transition-colors"
-                    title="WhatsApp için Kart Kopyala"
+                    title="Kartı WhatsApp'ta paylaş"
                   >
                     <span className="material-symbols-outlined text-[18px] text-emerald-500">share</span>
-                    <span>WhatsApp</span>
+                    <span className="hidden sm:inline">WhatsApp</span>
                   </button>
                   <div className="w-px h-8 bg-slate-200 dark:bg-slate-700"></div>
                   <button 
-                    onClick={() => handleGeneratePreview(sample.id!, sample.modelCode, sample.customerName)} 
+                    onClick={() => handleGeneratePreview(sample)} 
+                    disabled={isCapturing !== null}
                     className="flex-1 h-full bg-slate-50 dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 font-bold rounded-lg text-[10px] uppercase hover:bg-indigo-50 dark:hover:bg-slate-700 border border-slate-100 dark:border-slate-700 flex flex-col items-center justify-center gap-0.5 transition-colors"
                   >
                     <span className="material-symbols-outlined text-[18px]">visibility</span>
-                    <span>Önizle</span>
+                    <span className="hidden sm:inline">Önizle</span>
                   </button>
                   {isAdmin && (
                     <>
@@ -1262,7 +834,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                         className="flex-1 h-full bg-slate-50 dark:bg-slate-800 text-rose-500 font-bold rounded-lg text-[10px] uppercase hover:bg-rose-50 dark:hover:bg-slate-700 border border-slate-100 dark:border-slate-700 flex flex-col items-center justify-center gap-0.5 transition-colors"
                       >
                         <span className="material-symbols-outlined text-[18px]">delete</span>
-                        <span>Sil</span>
+                        <span className="hidden sm:inline">Sil</span>
                       </button>
                     </>
                   )}
@@ -1271,6 +843,12 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             </div>
           ))}
         </div>
+          {hasMore && (
+            <div ref={loadMoreRef} className="py-8 text-center text-xs font-bold text-slate-400">
+              Daha fazla numune yükleniyor... ({visibleCount} / {filteredSamples.length})
+            </div>
+          )}
+          </>
         )}
       </div>
       

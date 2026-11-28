@@ -112,7 +112,7 @@ export const SampleCard: React.FC<SampleCardProps> = ({ sample, isCapturing = fa
             <span className="label-text text-[7.5px] font-black text-rose-600 uppercase tracking-wider mb-0.5">GRAMAJ</span>
             <div className="flex items-center justify-center gap-1.5 flex-wrap">
               {sample.weightImage && (
-                <div className="size-4.5 rounded-md border border-rose-300 shadow-sm overflow-hidden z-10 shrink-0">
+                <div className="size-[18px] rounded-md border border-rose-300 shadow-sm overflow-hidden z-10 shrink-0">
                    <img src={sample.weightImage} className="w-full h-full object-cover" alt="Gramaj Resmi" />
                 </div>
               )}

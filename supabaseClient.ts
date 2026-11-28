@@ -1,10 +1,9 @@
 import { createClient } from '@supabase/supabase-js';
 import { safeStorage } from './lib/safeStorage';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './supabaseConfig';
 
-const supabaseUrl = 'https://odiwfguuvfztwkdnvsag.supabase.co';
-const supabaseKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9kaXdmZ3V1dmZ6dHdrZG52c2FnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjcyNzAxNDEsImV4cCI6MjA4Mjg0NjE0MX0.2rrgi-q2IsV4_j0ajRZ6VRP3g-LBt52BY0WdpqjXnyU';
 
-export const supabase = createClient(supabaseUrl, supabaseKey, {
+export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: {
     storage: safeStorage,
     persistSession: true,

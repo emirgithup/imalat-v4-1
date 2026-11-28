@@ -1,0 +1,152 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+    font-family: 'Manrope', sans-serif;
+}
+.material-symbols-outlined {
+    font-variation-settings:
+    'FILL' 0,
+    'wght' 400,
+    'GRAD' 0,
+    'opsz' 24
+}
+
+/* Kart Boyutlandırma (Resizable) */
+.resizable-card {
+    resize: both;
+    overflow: auto;
+    min-height: 400px;
+}
+
+/* JPG YAKALAMA MODU (WHATSAPP UYUMLU DARALTILMIŞ BOYUT) */
+.capture-mode {
+    width: 850px !important;
+    max-width: 850px !important;
+    min-width: 850px !important;
+    padding: 25px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    position: relative !important;
+    height: auto !important;
+    overflow: visible !important;
+}
+
+.capture-mode .grid-container {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: stretch !important;
+    justify-content: center !important;
+    gap: 15px !important;
+    width: 100% !important;
+    margin: 0 !important;
+}
+
+/* Sol Sütun (Resim) - %52 (WhatsApp'ta resim daha önemli) */
+.capture-mode .grid-container > div:first-child {
+    width: 52% !important;
+    flex: 0 0 52% !important;
+    max-width: 52% !important;
+    display: block !important;
+    margin: 0 !important;
+}
+
+/* Sağ Sütun (Form) - %48 */
+.capture-mode .grid-container > div:last-child {
+    width: 48% !important;
+    flex: 0 0 48% !important;
+    max-width: 48% !important;
+    display: block !important;
+    margin: 0 !important;
+}
+
+.capture-mode .resizable-card {
+    resize: none !important;
+    width: 100% !important;
+    height: auto !important;
+    aspect-ratio: auto !important; /* Full Boy Resim İçin */
+    min-height: unset !important;
+    overflow: visible !important;
+    border: 2px solid #e2e8f0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    border-radius: 20px !important;
+}
+
+.capture-mode .resizable-card img {
+    object-fit: contain !important;
+    position: relative !important;
+    height: auto !important;
+}
+
+.capture-mode label {
+    font-weight: 800 !important;
+    font-size: 10px !important;
+    color: #64748b !important;
+    text-transform: uppercase !important;
+    margin-bottom: 2px !important;
+    display: block !important;
+}
+
+.capture-mode .input-replacement {
+    background-color: #f8fafc !important;
+    border: 1px solid #e2e8f0 !important;
+    color: #0f172a !important;
+    font-weight: 700 !important;
+    font-size: 13px !important;
+    padding: 5px 10px !important;
+    border-radius: 8px !important;
+    width: 100% !important;
+    display: flex !important;
+    align-items: center !important;
+    min-height: 32px !important;
+}
+
+.capture-mode [data-field="model-code"] .input-replacement {
+    color: #2563eb !important;
+    border-color: #bfdbfe !important;
+    font-size: 16px !important;
+    background-color: #eff6ff !important;
+}
+
+.capture-mode .absolute.inset-y-0.left-0,
+.capture-mode header, 
+.capture-mode nav, 
+.capture-mode button:not(.status-badge):not(.onay-mühür),
+.capture-mode .print\:hidden:not(img) {
+    display: none !important;
+}
+
+.capture-mode input, .capture-mode select, .capture-mode textarea { 
+    display: none !important; 
+}
+
+@media print {
+    @page { size: landscape; margin: 5mm; }
+    body { background: white !important; print-color-adjust: exact; }
+    #root { display: block !important; width: 100% !important; }
+    .pdf-layout { display: flex !important; flex-direction: row-reverse !important; gap: 1rem !important; }
+}
+
+/* Telefonda kartlar iki sütun: kart içi küçültülür.
+   Görsel alınırken (captureCardUtils) bu sınıf kaldırılır, paylaşılan görsel değişmez. */
+@media (max-width: 639px) {
+  .card-compact { border-radius: 16px; }
+  .card-compact .img-area { height: 190px; border-top-left-radius: 16px; border-top-right-radius: 16px; }
+  .card-compact .img-badges { bottom: 6px; left: 6px; width: auto; max-width: 58%; padding-right: 0; gap: 3px; }
+  .card-compact .img-badge { min-width: 0; max-width: 100%; padding: 2px 6px; border-radius: 8px; }
+  .card-compact .img-badge p { font-size: 10px; padding-bottom: 0; max-width: 100%; }
+  .card-compact .stamp-wrap { bottom: 6px; right: 4px; }
+  .card-compact .stamp { --tw-scale-x: .62; --tw-scale-y: .62; transform-origin: bottom right; }
+  .card-compact .content-area { padding: 6px; gap: 4px; }
+  .card-compact .content-area .grid { gap: 4px; }
+  .card-compact .content-area .grid > div { padding: 3px 2px; min-height: 34px; border-radius: 8px; }
+  .card-compact .label-text { font-size: 6.5px; letter-spacing: 0.02em; }
+  .card-compact .val-text { font-size: 11px; }
+  .card-compact .time-text { font-size: 7px; }
+  .card-compact .notes-area { padding: 6px; border-radius: 8px; }
+  .card-compact .notes-area p { font-size: 9.5px; }
+}
