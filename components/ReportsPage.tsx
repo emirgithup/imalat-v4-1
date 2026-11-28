@@ -240,6 +240,22 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const loadMoreRef = useRef<HTMLDivElement>(null);
 
+  // Arama çubuğu üstte yapıştığında telefonda sadece arama kutusu kalsın.
+  // Çubuğun hemen üstündeki işaretçiye bakılır: çubuk küçülse de işaretçi yerinden oynamaz, titreme olmaz.
+  const filterAnchorRef = useRef<HTMLDivElement>(null);
+  const [isFilterStuck, setIsFilterStuck] = useState(false);
+  useEffect(() => {
+    const onScroll = () => {
+      const el = filterAnchorRef.current;
+      if (!el) return;
+      const headerH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--header-h')) || 64;
+      setIsFilterStuck(el.getBoundingClientRect().top < headerH);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
   useEffect(() => { preloadCardCapture(); }, []);
 
   const formatDate = (dateStr: string) => {
@@ -512,6 +528,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
 
         {/* Gelişmiş Filtre ve Arama Çubuğu */}
+        {/* İşaretçi: boşluk eklemez (!mt-0), konumu çubuğun üst kenarıyla aynı (top-6 = space-y-6) */}
+        <div ref={filterAnchorRef} aria-hidden="true" className="!mt-0 relative top-6" />
         <div className="sticky top-[var(--header-h,64px)] z-[90] -mx-1.5 sm:-mx-4 md:mx-0 bg-white/95 dark:bg-card-dark/95 backdrop-blur md:rounded-2xl p-2 md:p-4 border-y md:border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="grid grid-cols-2 md:grid-cols-12 gap-2 md:gap-3 items-center">
             
@@ -540,7 +558,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             </div>
 
             {/* Müşteri Seçim Açılır Menüsü */}
-            <div className="col-span-1 md:col-span-3 lg:col-span-4 relative">
+            <div className={`col-span-1 md:col-span-3 lg:col-span-4 relative ${isFilterStuck ? 'max-md:hidden' : ''}`}>
               <div className="relative">
                 <select
                   value={selectedCustomer}
@@ -564,7 +582,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             </div>
 
             {/* Onay Filtresi & Sıfırlama Butonu */}
-            <div className="col-span-1 md:col-span-4 lg:col-span-3 flex items-center justify-end gap-1.5 md:gap-2 min-w-0">
+            <div className={`col-span-1 md:col-span-4 lg:col-span-3 flex items-center justify-end gap-1.5 md:gap-2 min-w-0 ${isFilterStuck ? 'max-md:hidden' : ''}`}>
               <div className="flex bg-slate-100 dark:bg-slate-800/80 p-0.5 md:p-1 rounded-xl border border-slate-200 dark:border-slate-700 w-full sm:w-auto min-w-0">
                 <button
                   onClick={() => setStatusFilter('ALL')}
